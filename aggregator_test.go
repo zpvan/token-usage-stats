@@ -134,16 +134,57 @@ func TestAddAccumulatesAndCountsFailures(t *testing.T) {
 func TestAddNegativeClampAndModelFallback(t *testing.T) {
 	a := newTestAggregator()
 	a.Add(UsageRecord{
-		Provider: "openai", ResponseModel: "resp-model", Alias: "alias-model",
+		Provider: "openai", Model: "real-model", ResponseModel: "resp-model", Alias: "alias-model",
 		RequestedAt: localTime(2026, 10, 2, 10),
 		Detail:      UsageDetail{InputTokens: -5, CacheReadTokens: -1, OutputTokens: -2, ReasoningTokens: -3},
 	})
-	ms := statsOf(t, a, "2026-10-02", "resp-model")
+	ms := statsOf(t, a, "2026-10-02", "alias-model")
 	if ms.InputTokens != 0 || ms.OutputTokens != 0 || ms.TotalTokens != 0 {
 		t.Fatalf("negative values not clamped: %+v", ms)
 	}
 	a.Add(UsageRecord{Provider: "openai", RequestedAt: localTime(2026, 10, 2, 10)})
 	statsOf(t, a, "2026-10-02", "unknown")
+}
+
+func TestModelKeyPriority(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  UsageRecord
+		want string
+	}{
+		{
+			name: "alias wins over model and response model",
+			rec:  UsageRecord{Alias: "my-alias", Model: "real-model", ResponseModel: "resp-model"},
+			want: "my-alias",
+		},
+		{
+			name: "empty alias falls back to model over response model",
+			rec:  UsageRecord{Alias: "  ", Model: "real-model", ResponseModel: "resp-model"},
+			want: "real-model",
+		},
+		{
+			name: "empty alias and model fall back to response model",
+			rec:  UsageRecord{Alias: "", Model: "", ResponseModel: "resp-model"},
+			want: "resp-model",
+		},
+		{
+			name: "all empty returns unknown",
+			rec:  UsageRecord{},
+			want: "unknown",
+		},
+		{
+			name: "values are trimmed",
+			rec:  UsageRecord{Alias: "  my-alias  "},
+			want: "my-alias",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := modelKey(tc.rec); got != tc.want {
+				t.Fatalf("modelKey(%+v) = %q, want %q", tc.rec, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestAddZeroRequestedAtUsesNowFunc(t *testing.T) {

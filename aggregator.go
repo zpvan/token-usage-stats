@@ -109,6 +109,16 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// modelKey picks the aggregation bucket name: alias first, then model,
+// then the model reported in the response, and "unknown" as a last resort.
+func modelKey(rec UsageRecord) string {
+	model := firstNonEmpty(rec.Alias, rec.Model, rec.ResponseModel)
+	if model == "" {
+		return "unknown"
+	}
+	return model
+}
+
 func nonNegative(value int64) int64 {
 	if value < 0 {
 		return 0
@@ -158,10 +168,7 @@ func newAggregator() *Aggregator {
 // Add folds one usage record into the in-memory aggregate.
 func (a *Aggregator) Add(rec UsageRecord) {
 	day := dayOf(rec.RequestedAt, a.nowFunc)
-	model := firstNonEmpty(rec.Model, rec.ResponseModel, rec.Alias)
-	if model == "" {
-		model = "unknown"
-	}
+	model := modelKey(rec)
 	semantics := semanticsFor(rec.Provider, rec.ExecutorType)
 
 	cacheRead := nonNegative(rec.Detail.CacheReadTokens)
