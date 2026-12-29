@@ -132,7 +132,7 @@ curl -H "Authorization: Bearer <management-key>" \
 ## 口径说明
 
 - **天**：按 CPA 运行机器的本地时区划分。
-- **模型**：取请求的实际模型（`Model` → `ResponseModel` → `Alias` → `unknown`）。
+- **模型**：优先按别名归类（`Alias` → `Model` → `ResponseModel` → `unknown`），有别名时统计到别名名下；历史已落盘的每日聚合数据不重新归类。
 - **输入 tokens（总输入）**：不同 provider 的原始 `input_tokens` 语义不同，插件统一换算——Claude 系为 `input + cache_read + cache_creation`；OpenAI/Gemini 系的 `input_tokens` 本身已含缓存，直接使用。
 - **缓存命中率** = `cache_read_tokens / 输入 tokens`（输入为 0 时为 `null`）。
 - **输出 tokens**：Gemini 系的推理 tokens 单独上报，已并入输出总量。

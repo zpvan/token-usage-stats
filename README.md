@@ -133,7 +133,7 @@ curl -H "Authorization: Bearer <management-key>" \
 ## Metrics semantics
 
 - **Day**: boundaries follow the CPA host's local timezone.
-- **Model**: the effective request model (`Model` → `ResponseModel` → `Alias` → `unknown`).
+- **Model**: preferred aggregation label (`Alias` → `Model` → `ResponseModel` → `unknown`); the configured alias is used whenever present. Historical daily aggregates are not reclassified.
 - **Input tokens**: providers report input differently; the plugin normalizes — Claude-family: `input + cache_read + cache_creation`; OpenAI/Gemini-family already include cache tokens in `input_tokens`.
 - **Cache hit rate** = `cache_read_tokens / input_tokens` (`null` when input is 0).
 - **TPS** = output tokens ÷ generation time. Generation time is `Latency − TTFT` for streaming requests (true decode speed) and full `Latency` otherwise. Only successful requests with output count; `null` when no samples exist.
