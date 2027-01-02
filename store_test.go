@@ -123,3 +123,63 @@ func TestCleanupDaysMissingDir(t *testing.T) {
 		t.Fatalf("CleanupDays on missing dir = %v, %v", removed, err)
 	}
 }
+
+func TestLoadDaysBackfillsModelsByModel(t *testing.T) {
+	dir := t.TempDir()
+	legacy := `{
+  "day": "2026-10-02",
+  "models": {
+    "alias-x": { "requests": 3, "input_tokens": 300, "output_tokens": 60, "total_tokens": 360 }
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "2026-10-02.json"), []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy file: %v", err)
+	}
+	loaded, err := LoadDays(dir, "2026-09-03")
+	if err != nil {
+		t.Fatalf("LoadDays: %v", err)
+	}
+	dd := loaded["2026-10-02"]
+	if dd == nil {
+		t.Fatal("day not loaded")
+	}
+	got := dd.ModelsByModel["alias-x"]
+	if got == nil || got.Requests != 3 || got.TotalTokens != 360 {
+		t.Fatalf("ModelsByModel not backfilled: %+v", dd.ModelsByModel)
+	}
+	if got == dd.Models["alias-x"] {
+		t.Fatal("ModelsByModel entry shares pointer with Models entry")
+	}
+}
+
+func TestSaveAndLoadRoundTripDualViews(t *testing.T) {
+	dir := t.TempDir()
+	data := DayData{
+		Day: "2026-10-02",
+		Models: map[string]*ModelStats{
+			"alias-a": {Requests: 2, TotalTokens: 300},
+		},
+		ModelsByModel: map[string]*ModelStats{
+			"model-1": {Requests: 1, TotalTokens: 100},
+			"model-2": {Requests: 1, TotalTokens: 200},
+		},
+	}
+	if err := SaveDay(dir, data); err != nil {
+		t.Fatalf("SaveDay: %v", err)
+	}
+	loaded, err := LoadDays(dir, "2026-09-03")
+	if err != nil {
+		t.Fatalf("LoadDays: %v", err)
+	}
+	dd := loaded["2026-10-02"]
+	if dd == nil {
+		t.Fatal("day not loaded")
+	}
+	if len(dd.Models) != 1 || dd.Models["alias-a"] == nil || dd.Models["alias-a"].TotalTokens != 300 {
+		t.Fatalf("Models = %+v", dd.Models)
+	}
+	if len(dd.ModelsByModel) != 2 || dd.ModelsByModel["model-1"] == nil || dd.ModelsByModel["model-2"].TotalTokens != 200 {
+		t.Fatalf("ModelsByModel = %+v", dd.ModelsByModel)
+	}
+}

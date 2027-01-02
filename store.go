@@ -88,6 +88,7 @@ func LoadDays(dir, minDay string) (map[string]*DayData, error) {
 		if data.Models == nil {
 			data.Models = make(map[string]*ModelStats)
 		}
+		ensureModelsByModel(&data)
 		out[day] = &data
 	}
 	return out, nil
