@@ -93,8 +93,10 @@ Open `http://<cpa-host>:<port>/v0/resource/plugins/token-usage-stats/stats` and 
 
 ```bash
 curl -H "Authorization: Bearer <management-key>" \
-  "http://localhost:8317/v0/management/usage-stats?from=2026-09-03&to=2026-10-02"
+  "http://localhost:8317/v0/management/usage-stats?from=2026-09-03&to=2026-10-02&group_by=alias"
 ```
+
+Optional query parameter `group_by` selects the model grouping perspective: `alias` (default, alias-first `Alias` → `Model` → `ResponseModel` → `unknown`) or `model` (model-first `Model` → `ResponseModel` → `Alias` → `unknown`). Invalid values return HTTP 400. The dashboard's top-right dropdown switches between perspectives at any time (remembered in browser `localStorage`), and overall totals stay identical across perspectives.
 
 <details><summary>Example response</summary>
 
@@ -133,7 +135,7 @@ curl -H "Authorization: Bearer <management-key>" \
 ## Metrics semantics
 
 - **Day**: boundaries follow the CPA host's local timezone.
-- **Model**: preferred aggregation label (`Alias` → `Model` → `ResponseModel` → `unknown`); the configured alias is used whenever present. Historical daily aggregates are not reclassified.
+- **Model**: supports two switchable grouping perspectives (dashboard dropdown or API `group_by`): alias-first (`alias`, default: `Alias` → `Model` → `ResponseModel` → `unknown`) or model-first (`model`: `Model` → `ResponseModel` → `Alias` → `unknown`). Every new request is accumulated into both dimensions and persisted (`models` for alias-first, `models_by_model` for model-first). Legacy day files lacking `models_by_model` are backfilled once by deep-copying `models`, then accumulate both views going forward.
 - **Input tokens**: providers report input differently; the plugin normalizes — Claude-family: `input + cache_read + cache_creation`; OpenAI/Gemini-family already include cache tokens in `input_tokens`.
 - **Cache hit rate** = `cache_read_tokens / input_tokens` (`null` when input is 0).
 - **TPS** = output tokens ÷ generation time. Generation time is `Latency − TTFT` for streaming requests (true decode speed) and full `Latency` otherwise. Only successful requests with output count; `null` when no samples exist.
