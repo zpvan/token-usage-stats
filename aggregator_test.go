@@ -372,3 +372,65 @@ func TestSnapshotRangeSortAndDeepCopy(t *testing.T) {
 		t.Fatalf("snapshot is not a deep copy, requests = %d", got)
 	}
 }
+
+func TestAliasMappingLearnedAndPersisted(t *testing.T) {
+	dir := t.TempDir()
+	a := newTestAggregator()
+	a.cfg = pluginConfig{DataDir: dir, RetentionDays: defaultRetentionDays}
+
+	a.Add(UsageRecord{Provider: "openai", Alias: "b-alias", Model: "m1", RequestedAt: localTime(2026, 10, 2, 9)})
+	a.Add(UsageRecord{Provider: "openai", Alias: "a-alias", Model: "m1", RequestedAt: localTime(2026, 10, 2, 10)})
+	a.Add(UsageRecord{Provider: "openai", Model: "m2", RequestedAt: localTime(2026, 10, 2, 11)})
+	a.flushDirty()
+
+	b := newTestAggregator()
+	b.cfg = pluginConfig{DataDir: dir, RetentionDays: defaultRetentionDays}
+	b.loadFromDisk()
+
+	aliasToModel, modelToAlias := b.mappingSnapshot()
+	if len(aliasToModel) != 2 || aliasToModel["a-alias"] != "m1" || aliasToModel["b-alias"] != "m1" {
+		t.Fatalf("loaded aliasToModel = %v", aliasToModel)
+	}
+	if modelToAlias["m1"] != "a-alias" {
+		t.Fatalf("modelToAlias[m1] = %q, want lexicographically smallest a-alias", modelToAlias["m1"])
+	}
+	if _, exists := aliasToModel["m2"]; exists {
+		t.Fatalf("record without alias should not create mapping: %v", aliasToModel)
+	}
+}
+
+func TestRegroupBuckets(t *testing.T) {
+	src := map[string]*ModelStats{
+		"kimi-k3.2-flash":    {Requests: 5, InputTokens: 80, CacheReadTokens: 20, TotalTokens: 100, DecodeTokens: 20, DecodeMs: 1000},
+		"of-kimi-k3.2-flash": {Requests: 3, InputTokens: 40, CacheReadTokens: 10, TotalTokens: 60, DecodeTokens: 20, DecodeMs: 500},
+	}
+	aliasToModel := map[string]string{"of-kimi-k3.2-flash": "kimi-k3.2-flash"}
+	modelToAlias := map[string]string{"kimi-k3.2-flash": "of-kimi-k3.2-flash"}
+
+	byModel := regroupBuckets(src, func(k string) string {
+		if m := aliasToModel[k]; m != "" {
+			return m
+		}
+		return k
+	})
+	if len(byModel) != 1 || byModel["kimi-k3.2-flash"] == nil {
+		t.Fatalf("byModel keys = %+v", byModel)
+	}
+	if got := byModel["kimi-k3.2-flash"]; got.Requests != 8 || got.TotalTokens != 160 || got.CacheReadTokens != 30 || got.DecodeMs != 1500 {
+		t.Fatalf("byModel merged stats = %+v", got)
+	}
+	// Source must not be mutated by regrouping.
+	if src["kimi-k3.2-flash"].Requests != 5 {
+		t.Fatal("regroupBuckets mutated input stats")
+	}
+
+	byAlias := regroupBuckets(src, func(k string) string {
+		if al := modelToAlias[k]; al != "" {
+			return al
+		}
+		return k
+	})
+	if len(byAlias) != 1 || byAlias["of-kimi-k3.2-flash"] == nil || byAlias["of-kimi-k3.2-flash"].Requests != 8 {
+		t.Fatalf("byAlias = %+v", byAlias)
+	}
+}

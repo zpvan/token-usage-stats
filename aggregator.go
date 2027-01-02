@@ -194,12 +194,16 @@ var agg = newAggregator()
 // aggregates to disk. versions/flushed implement dirty tracking:
 // a day is dirty when versions[day] > flushed[day].
 type Aggregator struct {
-	mu       sync.RWMutex
-	days     map[string]*DayData
-	versions map[string]int64
-	flushed  map[string]int64
-	cfg      pluginConfig
-	nowFunc  func() time.Time
+	mu            sync.RWMutex
+	days          map[string]*DayData
+	versions      map[string]int64
+	flushed       map[string]int64
+	aliasToModel  map[string]string
+	modelToAlias  map[string]string
+	aliasMapVer   int64
+	aliasMapFlush int64
+	cfg           pluginConfig
+	nowFunc       func() time.Time
 
 	flushMu     sync.Mutex
 	stopFlush   chan struct{}
@@ -209,11 +213,13 @@ type Aggregator struct {
 
 func newAggregator() *Aggregator {
 	return &Aggregator{
-		days:     make(map[string]*DayData),
-		versions: make(map[string]int64),
-		flushed:  make(map[string]int64),
-		cfg:      defaultConfig(),
-		nowFunc:  time.Now,
+		days:         make(map[string]*DayData),
+		versions:     make(map[string]int64),
+		flushed:      make(map[string]int64),
+		aliasToModel: make(map[string]string),
+		modelToAlias: make(map[string]string),
+		cfg:          defaultConfig(),
+		nowFunc:      time.Now,
 	}
 }
 
@@ -269,6 +275,73 @@ func (a *Aggregator) Add(rec UsageRecord) {
 	mergeInto(dayData.Models, aliasModelKey(rec), &delta)
 	mergeInto(dayData.ModelsByModel, modelFirstKey(rec), &delta)
 	a.versions[day]++
+	a.learnAliasLocked(rec)
+}
+
+// learnAliasLocked records the alias -> model relation from one record.
+// a.mu must be held for writing.
+func (a *Aggregator) learnAliasLocked(rec UsageRecord) {
+	alias := firstNonEmpty(rec.Alias)
+	model := firstNonEmpty(rec.Model, rec.ResponseModel)
+	if alias == "" || model == "" || alias == model {
+		return
+	}
+	if a.aliasToModel == nil {
+		a.aliasToModel = make(map[string]string)
+	}
+	if prev, ok := a.aliasToModel[alias]; ok && prev == model {
+		return
+	}
+	a.aliasToModel[alias] = model
+	a.rebuildModelToAliasLocked()
+	a.aliasMapVer++
+}
+
+// rebuildModelToAliasLocked derives the model -> alias map deterministically:
+// aliases are visited in ascending lexical order so each model maps to its
+// lexicographically smallest alias. a.mu must be held for writing.
+func (a *Aggregator) rebuildModelToAliasLocked() {
+	m2a := make(map[string]string, len(a.aliasToModel))
+	aliases := make([]string, 0, len(a.aliasToModel))
+	for alias := range a.aliasToModel {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		model := a.aliasToModel[alias]
+		if _, exists := m2a[model]; !exists {
+			m2a[model] = alias
+		}
+	}
+	a.modelToAlias = m2a
+}
+
+// mappingSnapshot returns copies of the alias -> model and model -> alias maps.
+func (a *Aggregator) mappingSnapshot() (map[string]string, map[string]string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	a2m := make(map[string]string, len(a.aliasToModel))
+	for k, v := range a.aliasToModel {
+		a2m[k] = v
+	}
+	m2a := make(map[string]string, len(a.modelToAlias))
+	for k, v := range a.modelToAlias {
+		m2a[k] = v
+	}
+	return a2m, m2a
+}
+
+// regroupBuckets projects src into buckets keyed by keyFn(k), summing counters
+// of colliding keys. Input buckets and their ModelStats values are not mutated.
+func regroupBuckets(src map[string]*ModelStats, keyFn func(string) string) map[string]*ModelStats {
+	out := make(map[string]*ModelStats, len(src))
+	for k, stats := range src {
+		if stats == nil {
+			continue
+		}
+		mergeInto(out, keyFn(k), stats)
+	}
+	return out
 }
 
 // decodeMillis returns the generation (decode) time of one request in
@@ -332,11 +405,37 @@ func (a *Aggregator) loadFromDisk() {
 	a.mu.RLock()
 	cfg := a.cfg
 	a.mu.RUnlock()
+
+	if diskMap, errAlias := LoadAliasMap(cfg.DataDir); errAlias == nil {
+		a.mergeAliasMapFromDisk(diskMap)
+	} else {
+		stderrLog.Printf("failed to load alias map from %s: %v", cfg.DataDir, errAlias)
+	}
+
 	loaded, errLoad := LoadDays(cfg.DataDir, a.minRetentionDay())
 	if errLoad != nil {
 		stderrLog.Printf("failed to load aggregates from %s: %v", cfg.DataDir, errLoad)
 		return
 	}
+	a.mergeDaysFromDisk(loaded)
+}
+
+func (a *Aggregator) mergeAliasMapFromDisk(diskMap map[string]string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.aliasToModel == nil {
+		a.aliasToModel = make(map[string]string)
+	}
+	for alias, model := range diskMap {
+		if alias != "" && model != "" && alias != model {
+			a.aliasToModel[alias] = model
+		}
+	}
+	a.rebuildModelToAliasLocked()
+	a.aliasMapFlush = a.aliasMapVer
+}
+
+func (a *Aggregator) mergeDaysFromDisk(loaded map[string]*DayData) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for day, data := range loaded {
@@ -345,7 +444,6 @@ func (a *Aggregator) loadFromDisk() {
 		}
 	}
 }
-
 func (a *Aggregator) cleanupExpired() {
 	minDay := a.minRetentionDay()
 	a.mu.RLock()
@@ -384,6 +482,14 @@ func (a *Aggregator) flushDirty() {
 			snapshots = append(snapshots, daySnapshot{data: copyDayData(data), version: a.versions[day]})
 		}
 	}
+	aliasVersion := a.aliasMapVer
+	var aliasSnapshot map[string]string
+	if aliasVersion > a.aliasMapFlush {
+		aliasSnapshot = make(map[string]string, len(a.aliasToModel))
+		for k, v := range a.aliasToModel {
+			aliasSnapshot[k] = v
+		}
+	}
 	a.mu.RUnlock()
 
 	for _, snapshot := range snapshots {
@@ -396,6 +502,18 @@ func (a *Aggregator) flushDirty() {
 			a.flushed[snapshot.data.Day] = snapshot.version
 		}
 		a.mu.Unlock()
+	}
+
+	if aliasSnapshot != nil {
+		if errSave := SaveAliasMap(cfg.DataDir, aliasSnapshot); errSave != nil {
+			stderrLog.Printf("failed to flush alias map for %s: %v", cfg.DataDir, errSave)
+		} else {
+			a.mu.Lock()
+			if aliasVersion > a.aliasMapFlush {
+				a.aliasMapFlush = aliasVersion
+			}
+			a.mu.Unlock()
+		}
 	}
 }
 
