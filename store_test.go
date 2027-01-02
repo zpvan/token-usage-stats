@@ -183,3 +183,38 @@ func TestSaveAndLoadRoundTripDualViews(t *testing.T) {
 		t.Fatalf("ModelsByModel = %+v", dd.ModelsByModel)
 	}
 }
+
+func TestAliasMapSaveLoadRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+
+	missing, errMissing := LoadAliasMap(dir)
+	if errMissing != nil || missing == nil || len(missing) != 0 {
+		t.Fatalf("LoadAliasMap on missing file = %v, %v; want non-nil empty map", missing, errMissing)
+	}
+
+	want := map[string]string{"of-kimi-k3.2-flash": "kimi-k3.2-flash", "of-minimax-m3": "MiniMax-M3"}
+	if err := SaveAliasMap(dir, want); err != nil {
+		t.Fatalf("SaveAliasMap: %v", err)
+	}
+	if _, errStat := os.Stat(filepath.Join(dir, "alias-map.json.tmp")); !os.IsNotExist(errStat) {
+		t.Fatal("temp file left behind after SaveAliasMap")
+	}
+	got, errLoad := LoadAliasMap(dir)
+	if errLoad != nil {
+		t.Fatalf("LoadAliasMap: %v", errLoad)
+	}
+	if len(got) != len(want) || got["of-kimi-k3.2-flash"] != "kimi-k3.2-flash" || got["of-minimax-m3"] != "MiniMax-M3" {
+		t.Fatalf("LoadAliasMap = %v, want %v", got, want)
+	}
+
+	// alias-map.json must not be treated as a day file or pruned by retention.
+	if err := os.WriteFile(filepath.Join(dir, "2026-01-01.json"), []byte(`{"day":"2026-01-01","models":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, errClean := CleanupDays(dir, "2026-10-01"); errClean != nil {
+		t.Fatalf("CleanupDays: %v", errClean)
+	}
+	if _, errStat := os.Stat(filepath.Join(dir, "alias-map.json")); errStat != nil {
+		t.Fatalf("alias-map.json was removed by CleanupDays: %v", errStat)
+	}
+}

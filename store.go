@@ -12,6 +12,8 @@ import (
 
 var dayFilePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.json$`)
 
+const aliasMapFileName = "alias-map.json"
+
 // MinRetentionDay returns the oldest retained day (YYYY-MM-DD) for the given
 // retention window relative to now. retentionDays < 1 is clamped to 1.
 func MinRetentionDay(now time.Time, retentionDays int) string {
@@ -29,6 +31,19 @@ func validDayFileName(name string) bool {
 	return errParse == nil
 }
 
+// writeAtomicFile writes raw to path via a temp file + rename in the same dir.
+func writeAtomicFile(path string, raw []byte) error {
+	tmpPath := path + ".tmp"
+	if errWrite := os.WriteFile(tmpPath, raw, 0o644); errWrite != nil {
+		return fmt.Errorf("write temp file: %w", errWrite)
+	}
+	if errRename := os.Rename(tmpPath, path); errRename != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename temp file: %w", errRename)
+	}
+	return nil
+}
+
 // SaveDay atomically writes one day's aggregate as <dir>/<day>.json via a
 // temp file + rename.
 func SaveDay(dir string, data DayData) error {
@@ -42,16 +57,45 @@ func SaveDay(dir string, data DayData) error {
 	if errMarshal != nil {
 		return fmt.Errorf("marshal day %s: %w", data.Day, errMarshal)
 	}
-	raw = append(raw, '\n')
-	tmpPath := filepath.Join(dir, data.Day+".json.tmp")
-	if errWrite := os.WriteFile(tmpPath, raw, 0o644); errWrite != nil {
-		return fmt.Errorf("write temp file: %w", errWrite)
+	return writeAtomicFile(filepath.Join(dir, data.Day+".json"), append(raw, '\n'))
+}
+
+type aliasMapDocument struct {
+	AliasToModel map[string]string `json:"alias_to_model"`
+}
+
+// SaveAliasMap atomically writes the learned alias -> model map to <dir>/alias-map.json.
+func SaveAliasMap(dir string, aliasToModel map[string]string) error {
+	if errMkdir := os.MkdirAll(dir, 0o755); errMkdir != nil {
+		return fmt.Errorf("create data dir: %w", errMkdir)
 	}
-	if errRename := os.Rename(tmpPath, filepath.Join(dir, data.Day+".json")); errRename != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename temp file: %w", errRename)
+	if aliasToModel == nil {
+		aliasToModel = map[string]string{}
 	}
-	return nil
+	raw, errMarshal := json.MarshalIndent(aliasMapDocument{AliasToModel: aliasToModel}, "", "  ")
+	if errMarshal != nil {
+		return fmt.Errorf("marshal alias map: %w", errMarshal)
+	}
+	return writeAtomicFile(filepath.Join(dir, aliasMapFileName), append(raw, '\n'))
+}
+
+// LoadAliasMap reads <dir>/alias-map.json. A missing file yields an empty non-nil map.
+func LoadAliasMap(dir string) (map[string]string, error) {
+	raw, errRead := os.ReadFile(filepath.Join(dir, aliasMapFileName))
+	if errRead != nil {
+		if os.IsNotExist(errRead) {
+			return make(map[string]string), nil
+		}
+		return nil, fmt.Errorf("read alias map: %w", errRead)
+	}
+	var doc aliasMapDocument
+	if errUnmarshal := json.Unmarshal(raw, &doc); errUnmarshal != nil {
+		return nil, fmt.Errorf("decode alias map: %w", errUnmarshal)
+	}
+	if doc.AliasToModel == nil {
+		doc.AliasToModel = make(map[string]string)
+	}
+	return doc.AliasToModel, nil
 }
 
 // LoadDays reads every retained day file (day >= minDay) from dir. Corrupt or
