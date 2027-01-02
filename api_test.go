@@ -299,3 +299,59 @@ func TestUsageStatsNullHitRate(t *testing.T) {
 		t.Fatal("null tps must serialize explicitly")
 	}
 }
+
+func TestUsageStatsViewsDoNotMixLabels(t *testing.T) {
+	resetAggregatorForTest(t)
+	dayData := &DayData{
+		Day: "2026-10-02",
+		Models: map[string]*ModelStats{
+			"kimi-k3.2-flash":    {Requests: 5, InputTokens: 400, OutputTokens: 100, TotalTokens: 500},
+			"of-kimi-k3.2-flash": {Requests: 2, InputTokens: 160, OutputTokens: 40, TotalTokens: 200},
+			"plain-model":        {Requests: 1, InputTokens: 80, OutputTokens: 20, TotalTokens: 100},
+		},
+	}
+	ensureModelsByModel(dayData)
+	agg.days["2026-10-02"] = dayData
+
+	agg.Add(UsageRecord{Provider: "openai", Alias: "of-kimi-k3.2-flash", Model: "kimi-k3.2-flash",
+		RequestedAt: localTime(2026, 10, 2, 11), Detail: UsageDetail{InputTokens: 100, OutputTokens: 50}})
+
+	fetchModels := func(groupBy string) (map[string]float64, float64) {
+		t.Helper()
+		resp := callManagement(t, managementRequest{Method: "GET", Path: "/v0/management/usage-stats",
+			Query: map[string][]string{"group_by": {groupBy}}})
+		if resp.StatusCode != 200 {
+			t.Fatalf("group_by=%s StatusCode = %d", groupBy, resp.StatusCode)
+		}
+		body := decodeJSONBody(t, resp)
+		days := body["days"].([]any)
+		models := days[0].(map[string]any)["models"].([]any)
+		out := make(map[string]float64)
+		for _, item := range models {
+			m := item.(map[string]any)
+			out[m["model"].(string)] = m["requests"].(float64)
+		}
+		totals := body["totals"].(map[string]any)
+		return out, totals["requests"].(float64)
+	}
+
+	modelView, modelTotalReq := fetchModels("model")
+	if _, leaked := modelView["of-kimi-k3.2-flash"]; leaked {
+		t.Fatalf("model view leaked alias label: %v", modelView)
+	}
+	if got := modelView["kimi-k3.2-flash"]; got != 8 {
+		t.Fatalf("model view kimi-k3.2-flash requests = %v, want 8", got)
+	}
+
+	aliasView, aliasTotalReq := fetchModels("alias")
+	if _, leaked := aliasView["kimi-k3.2-flash"]; leaked {
+		t.Fatalf("alias view leaked bare model label: %v", aliasView)
+	}
+	if got := aliasView["of-kimi-k3.2-flash"]; got != 8 {
+		t.Fatalf("alias view of-kimi-k3.2-flash requests = %v, want 8", got)
+	}
+
+	if modelTotalReq != 9 || aliasTotalReq != 9 {
+		t.Fatalf("totals mismatch: model=%v alias=%v, want both 9", modelTotalReq, aliasTotalReq)
+	}
+}

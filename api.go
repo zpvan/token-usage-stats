@@ -219,11 +219,23 @@ func handleUsageStats(query map[string][]string) managementResponse {
 		Days:        make([]dayReport, 0, len(days)),
 		GeneratedAt: now.Format(time.RFC3339),
 	}
+	aliasToModel, modelToAlias := agg.mappingSnapshot()
 	overall := statsCounters{}
 	for _, day := range days {
-		source := day.Models
-		if groupBy == "model" && day.ModelsByModel != nil {
-			source = day.ModelsByModel
+		var source map[string]*ModelStats
+		if groupBy == "model" {
+			base := day.ModelsByModel
+			if base == nil {
+				base = day.Models
+			}
+			source = regroupBuckets(base, func(k string) string {
+				if model := aliasToModel[k]; model != "" {
+					return model
+				}
+				return k
+			})
+		} else {
+			source = regroupBucketsByAlias(day.Models, modelToAlias)
 		}
 		entry := dayReport{Day: day.Day, Models: make([]modelReport, 0, len(source))}
 		dayTotals := statsCounters{}
@@ -244,6 +256,17 @@ func handleUsageStats(query map[string][]string) managementResponse {
 	}
 	report.Totals = totalsReport{statsCounters: overall}
 	return jsonResponse(http.StatusOK, report)
+}
+
+// regroupBucketsByAlias maps known model-name bucket keys to their alias label
+// so the alias-first view only displays alias labels.
+func regroupBucketsByAlias(src map[string]*ModelStats, modelToAlias map[string]string) map[string]*ModelStats {
+	return regroupBuckets(src, func(k string) string {
+		if alias := modelToAlias[k]; alias != "" {
+			return alias
+		}
+		return k
+	})
 }
 
 func jsonResponse(status int, value any) managementResponse {
