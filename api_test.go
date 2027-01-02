@@ -205,6 +205,68 @@ func TestUsageStatsInvalidDates(t *testing.T) {
 	}
 }
 
+func TestUsageStatsGroupBy(t *testing.T) {
+	resetAggregatorForTest(t)
+	agg.Add(UsageRecord{Provider: "openai", Alias: "alias-a", Model: "m1",
+		RequestedAt: localTime(2026, 10, 2, 9),
+		Detail:      UsageDetail{InputTokens: 100, OutputTokens: 50}})
+	agg.Add(UsageRecord{Provider: "openai", Alias: "alias-a", Model: "m2",
+		RequestedAt: localTime(2026, 10, 2, 10),
+		Detail:      UsageDetail{InputTokens: 200, OutputTokens: 50}})
+
+	modelsOf := func(query map[string][]string) ([]any, map[string]any) {
+		t.Helper()
+		resp := callManagement(t, managementRequest{Method: "GET", Path: "/v0/management/usage-stats", Query: query})
+		if resp.StatusCode != 200 {
+			t.Fatalf("query %v: StatusCode = %d, want 200 (%s)", query, resp.StatusCode, resp.Body)
+		}
+		body := decodeJSONBody(t, resp)
+		day := body["days"].([]any)[0].(map[string]any)
+		return day["models"].([]any), body["totals"].(map[string]any)
+	}
+
+	for _, query := range []map[string][]string{
+		nil,
+		{"group_by": {"alias"}},
+		{"group_by": {""}},
+	} {
+		models, totals := modelsOf(query)
+		if len(models) != 1 || models[0].(map[string]any)["model"] != "alias-a" {
+			t.Fatalf("alias view models = %v (query %v)", models, query)
+		}
+		if totals["requests"].(float64) != 2 || totals["total_tokens"].(float64) != 400 {
+			t.Fatalf("alias view totals = %v", totals)
+		}
+	}
+
+	models, modelTotals := modelsOf(map[string][]string{"group_by": {"model"}})
+	if len(models) != 2 {
+		t.Fatalf("model view models = %v, want m2 and m1", models)
+	}
+	first := models[0].(map[string]any)
+	second := models[1].(map[string]any)
+	if first["model"] != "m2" || second["model"] != "m1" { // sorted by total_tokens desc: m2=250 > m1=150
+		t.Fatalf("model view order = %v, %v; want m2, m1", first["model"], second["model"])
+	}
+	if modelTotals["requests"].(float64) != 2 || modelTotals["total_tokens"].(float64) != 400 {
+		t.Fatalf("model view totals = %v (must equal alias view totals)", modelTotals)
+	}
+}
+
+func TestUsageStatsInvalidGroupBy(t *testing.T) {
+	resetAggregatorForTest(t)
+	for _, value := range []string{"bogus", "MODEL"} {
+		resp := callManagement(t, managementRequest{Method: "GET", Path: "/v0/management/usage-stats",
+			Query: map[string][]string{"group_by": {value}}})
+		if resp.StatusCode != 400 {
+			t.Fatalf("group_by=%q: StatusCode = %d, want 400", value, resp.StatusCode)
+		}
+		if body := decodeJSONBody(t, resp); body["error"] == nil {
+			t.Fatalf("group_by=%q: missing error field in %v", value, body)
+		}
+	}
+}
+
 func TestManagementNotFound(t *testing.T) {
 	resetAggregatorForTest(t)
 	resp := callManagement(t, managementRequest{Method: "GET", Path: "/v0/management/elsewhere"})

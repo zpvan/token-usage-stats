@@ -186,12 +186,33 @@ func parseDateRange(query map[string][]string, cfg pluginConfig, now time.Time) 
 	return from, to, nil
 }
 
+// parseGroupBy resolves the optional group_by parameter: "alias" (default,
+// alias-first buckets) or "model" (model-first buckets).
+func parseGroupBy(query map[string][]string) (string, error) {
+	if values := query["group_by"]; len(values) > 0 {
+		candidate := strings.TrimSpace(values[0])
+		switch candidate {
+		case "", "alias":
+			return "alias", nil
+		case "model":
+			return "model", nil
+		default:
+			return "", fmt.Errorf("invalid group_by %q, want alias or model", candidate)
+		}
+	}
+	return "alias", nil
+}
+
 func handleUsageStats(query map[string][]string) managementResponse {
 	cfg := getConfig()
 	now := agg.nowFunc()
 	from, to, errRange := parseDateRange(query, cfg, now)
 	if errRange != nil {
 		return jsonResponse(http.StatusBadRequest, map[string]string{"error": errRange.Error()})
+	}
+	groupBy, errGroup := parseGroupBy(query)
+	if errGroup != nil {
+		return jsonResponse(http.StatusBadRequest, map[string]string{"error": errGroup.Error()})
 	}
 	days := agg.Snapshot(from, to)
 	report := usageStatsResponse{
@@ -200,9 +221,13 @@ func handleUsageStats(query map[string][]string) managementResponse {
 	}
 	overall := statsCounters{}
 	for _, day := range days {
-		entry := dayReport{Day: day.Day, Models: make([]modelReport, 0, len(day.Models))}
+		source := day.Models
+		if groupBy == "model" && day.ModelsByModel != nil {
+			source = day.ModelsByModel
+		}
+		entry := dayReport{Day: day.Day, Models: make([]modelReport, 0, len(source))}
 		dayTotals := statsCounters{}
-		for model, stats := range day.Models {
+		for model, stats := range source {
 			counters := countersOf(stats)
 			entry.Models = append(entry.Models, modelReport{Model: model, statsCounters: counters})
 			accumulateTotals(&dayTotals, counters)
