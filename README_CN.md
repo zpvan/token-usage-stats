@@ -134,7 +134,7 @@ curl -H "Authorization: Bearer <management-key>" \
 ## 口径说明
 
 - **天**：按 CPA 运行机器的本地时区划分。
-- **模型**：支持双视角切换（页面右上角下拉框或 API 参数 `group_by`），默认按别名归类（`alias`：`Alias` → `Model` → `ResponseModel` → `unknown`），也可切为模型名优先（`model`：`Model` → `ResponseModel` → `Alias` → `unknown`）。每条新请求同时按两个维度累计并分别落盘（JSON 中 `models` 为别名视角、`models_by_model` 为模型名视角）；旧版本落盘文件中缺少 `models_by_model` 的日期会从已有的 `models` 深拷贝初始化一次，之后新请求按各自维度继续累加。
+- **模型**：支持双视角切换（页面右上角下拉框或 API 参数 `group_by`），默认按别名归类（`alias`：`Alias` → `Model` → `ResponseModel` → `unknown`），也可切为模型名优先（`model`：`Model` → `ResponseModel` → `Alias` → `unknown`）。每条新请求同时按两个维度累计并分别落盘（JSON 中 `models` 为别名视角、`models_by_model` 为模型名视角）；旧版本落盘文件中缺少 `models_by_model` 的日期会从已有的 `models` 深拷贝初始化一次，之后新请求按各自维度继续累加。为避免历史按旧规则落的桶在同一视图里同时出现别名和模型名，查询时会根据自动学习并持久化在 `alias-map.json` 中的「别名 ↔ 真实模型」映射对旧桶做归并（只统计一次、总计守恒），确保别名视图只展示别名标签、模型名视图只展示模型名标签。
 - **输入 tokens（总输入）**：不同 provider 的原始 `input_tokens` 语义不同，插件统一换算——Claude 系为 `input + cache_read + cache_creation`；OpenAI/Gemini 系的 `input_tokens` 本身已含缓存，直接使用。
 - **缓存命中率** = `cache_read_tokens / 输入 tokens`（输入为 0 时为 `null`）。
 - **输出 tokens**：Gemini 系的推理 tokens 单独上报，已并入输出总量。
