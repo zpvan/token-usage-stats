@@ -146,7 +146,7 @@ func TestAddNegativeClampAndModelFallback(t *testing.T) {
 	statsOf(t, a, "2026-10-02", "unknown")
 }
 
-func TestModelKeyPriority(t *testing.T) {
+func TestAliasModelKeyPriority(t *testing.T) {
 	cases := []struct {
 		name string
 		rec  UsageRecord
@@ -180,10 +180,104 @@ func TestModelKeyPriority(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := modelKey(tc.rec); got != tc.want {
-				t.Fatalf("modelKey(%+v) = %q, want %q", tc.rec, got, tc.want)
+			if got := aliasModelKey(tc.rec); got != tc.want {
+				t.Fatalf("aliasModelKey(%+v) = %q, want %q", tc.rec, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestModelFirstKey(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  UsageRecord
+		want string
+	}{
+		{
+			name: "model wins over alias and response model",
+			rec:  UsageRecord{Alias: "my-alias", Model: "real-model", ResponseModel: "resp-model"},
+			want: "real-model",
+		},
+		{
+			name: "empty model falls back to response model over alias",
+			rec:  UsageRecord{Alias: "my-alias", Model: " ", ResponseModel: "resp-model"},
+			want: "resp-model",
+		},
+		{
+			name: "empty model and response model fall back to alias",
+			rec:  UsageRecord{Alias: "my-alias", Model: "", ResponseModel: ""},
+			want: "my-alias",
+		},
+		{
+			name: "all empty returns unknown",
+			rec:  UsageRecord{},
+			want: "unknown",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := modelFirstKey(tc.rec); got != tc.want {
+				t.Fatalf("modelFirstKey(%+v) = %q, want %q", tc.rec, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAddDualViews(t *testing.T) {
+	a := newTestAggregator()
+	rec := UsageRecord{
+		Provider: "openai", Alias: "my-alias", Model: "real-model", ResponseModel: "resp-model",
+		RequestedAt: localTime(2026, 10, 2, 10),
+		Detail:      UsageDetail{InputTokens: 100, OutputTokens: 50},
+	}
+	a.Add(rec)
+	a.Add(rec)
+
+	days := a.Snapshot("2026-10-02", "2026-10-02")
+	if len(days) != 1 {
+		t.Fatalf("days = %+v", days)
+	}
+	day := days[0]
+	if len(day.Models) != 1 || day.Models["my-alias"] == nil {
+		t.Fatalf("Models should only contain my-alias: %+v", day.Models)
+	}
+	if got := day.Models["my-alias"]; got.Requests != 2 || got.InputTokens != 200 || got.OutputTokens != 100 || got.TotalTokens != 300 {
+		t.Fatalf("Models[my-alias] = %+v", got)
+	}
+	if len(day.ModelsByModel) != 1 || day.ModelsByModel["real-model"] == nil {
+		t.Fatalf("ModelsByModel should only contain real-model: %+v", day.ModelsByModel)
+	}
+	if got := day.ModelsByModel["real-model"]; got.Requests != 2 || got.InputTokens != 200 || got.OutputTokens != 100 || got.TotalTokens != 300 {
+		t.Fatalf("ModelsByModel[real-model] = %+v", got)
+	}
+
+	// Snapshot must deep-copy ModelsByModel values.
+	day.ModelsByModel["real-model"].Requests = 99
+	if got := a.Snapshot("2026-10-02", "2026-10-02")[0].ModelsByModel["real-model"].Requests; got != 2 {
+		t.Fatalf("Snapshot shared ModelsByModel pointers, requests mutated to %d", got)
+	}
+}
+
+func TestEnsureModelsByModelOnce(t *testing.T) {
+	a := newTestAggregator()
+	a.days["2026-10-02"] = &DayData{
+		Day:    "2026-10-02",
+		Models: map[string]*ModelStats{"old-model": {Requests: 5, TotalTokens: 500}},
+	}
+	dayData := a.days["2026-10-02"]
+	ensureModelsByModel(dayData)
+	ensureModelsByModel(dayData)
+	if dayData.ModelsByModel["old-model"] == dayData.Models["old-model"] {
+		t.Fatal("ensureModelsByModel must deep copy ModelStats, not share pointers")
+	}
+
+	a.Add(UsageRecord{
+		Provider: "openai", Model: "old-model", RequestedAt: localTime(2026, 10, 2, 11),
+		Detail: UsageDetail{InputTokens: 100, OutputTokens: 50},
+	})
+	got := dayData.ModelsByModel["old-model"]
+	if got.Requests != 6 || got.TotalTokens != 650 {
+		t.Fatalf("ModelsByModel[old-model] = %+v, want Requests=6 TotalTokens=650 (no double backfill)", got)
 	}
 }
 

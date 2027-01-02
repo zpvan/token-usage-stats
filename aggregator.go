@@ -89,8 +89,9 @@ type ModelStats struct {
 
 // DayData is the per-day aggregate document persisted to disk.
 type DayData struct {
-	Day    string                 `json:"day"`
-	Models map[string]*ModelStats `json:"models"`
+	Day           string                 `json:"day"`
+	Models        map[string]*ModelStats `json:"models"`
+	ModelsByModel map[string]*ModelStats `json:"models_by_model,omitempty"`
 }
 
 func dayOf(t time.Time, nowFunc func() time.Time) string {
@@ -109,10 +110,20 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// modelKey picks the aggregation bucket name: alias first, then model,
+// aliasModelKey picks the alias-first bucket name: alias, then model,
 // then the model reported in the response, and "unknown" as a last resort.
-func modelKey(rec UsageRecord) string {
+func aliasModelKey(rec UsageRecord) string {
 	model := firstNonEmpty(rec.Alias, rec.Model, rec.ResponseModel)
+	if model == "" {
+		return "unknown"
+	}
+	return model
+}
+
+// modelFirstKey picks the model-first bucket name: model, then the model
+// reported in the response, then alias, and "unknown" as a last resort.
+func modelFirstKey(rec UsageRecord) string {
+	model := firstNonEmpty(rec.Model, rec.ResponseModel, rec.Alias)
 	if model == "" {
 		return "unknown"
 	}
@@ -126,13 +137,54 @@ func nonNegative(value int64) int64 {
 	return value
 }
 
-func copyDayData(dd *DayData) DayData {
-	out := DayData{Day: dd.Day, Models: make(map[string]*ModelStats, len(dd.Models))}
-	for model, stats := range dd.Models {
+func copyModelMap(src map[string]*ModelStats) map[string]*ModelStats {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]*ModelStats, len(src))
+	for key, stats := range src {
 		copied := *stats
-		out.Models[model] = &copied
+		out[key] = &copied
 	}
 	return out
+}
+
+// ensureModelsByModel backfills ModelsByModel from Models for day aggregates
+// written before the model-first view existed. It only runs when ModelsByModel
+// is nil, so existing buckets are never double counted or overwritten.
+func ensureModelsByModel(dd *DayData) {
+	if dd.ModelsByModel == nil {
+		dd.ModelsByModel = copyModelMap(dd.Models)
+		if dd.ModelsByModel == nil {
+			dd.ModelsByModel = make(map[string]*ModelStats)
+		}
+	}
+}
+
+func mergeInto(m map[string]*ModelStats, key string, delta *ModelStats) {
+	stats := m[key]
+	if stats == nil {
+		stats = &ModelStats{}
+		m[key] = stats
+	}
+	stats.Requests += delta.Requests
+	stats.FailedRequests += delta.FailedRequests
+	stats.InputTokens += delta.InputTokens
+	stats.CacheReadTokens += delta.CacheReadTokens
+	stats.CacheCreationTokens += delta.CacheCreationTokens
+	stats.OutputTokens += delta.OutputTokens
+	stats.ReasoningTokens += delta.ReasoningTokens
+	stats.TotalTokens += delta.TotalTokens
+	stats.DecodeTokens += delta.DecodeTokens
+	stats.DecodeMs += delta.DecodeMs
+}
+
+func copyDayData(dd *DayData) DayData {
+	return DayData{
+		Day:           dd.Day,
+		Models:        copyModelMap(dd.Models),
+		ModelsByModel: copyModelMap(dd.ModelsByModel),
+	}
 }
 
 // agg is the process-wide aggregator instance (plugins run in-process).
@@ -165,10 +217,9 @@ func newAggregator() *Aggregator {
 	}
 }
 
-// Add folds one usage record into the in-memory aggregate.
+// Add folds one usage record into both grouping views of the in-memory aggregate.
 func (a *Aggregator) Add(rec UsageRecord) {
 	day := dayOf(rec.RequestedAt, a.nowFunc)
-	model := modelKey(rec)
 	semantics := semanticsFor(rec.Provider, rec.ExecutorType)
 
 	cacheRead := nonNegative(rec.Detail.CacheReadTokens)
@@ -186,32 +237,37 @@ func (a *Aggregator) Add(rec UsageRecord) {
 		totalOutput = output + reasoning
 	}
 
+	delta := ModelStats{
+		Requests:            1,
+		InputTokens:         totalInput,
+		CacheReadTokens:     cacheRead,
+		CacheCreationTokens: cacheCreate,
+		OutputTokens:        totalOutput,
+		ReasoningTokens:     reasoning,
+		TotalTokens:         totalInput + totalOutput,
+	}
+	if rec.Failed {
+		delta.FailedRequests = 1
+	}
+	if decodeMs := decodeMillis(rec); decodeMs > 0 && totalOutput > 0 {
+		delta.DecodeTokens = totalOutput
+		delta.DecodeMs = decodeMs
+	}
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	dayData := a.days[day]
 	if dayData == nil {
-		dayData = &DayData{Day: day, Models: make(map[string]*ModelStats)}
+		dayData = &DayData{
+			Day:           day,
+			Models:        make(map[string]*ModelStats),
+			ModelsByModel: make(map[string]*ModelStats),
+		}
 		a.days[day] = dayData
 	}
-	stats := dayData.Models[model]
-	if stats == nil {
-		stats = &ModelStats{}
-		dayData.Models[model] = stats
-	}
-	stats.Requests++
-	if rec.Failed {
-		stats.FailedRequests++
-	}
-	stats.InputTokens += totalInput
-	stats.CacheReadTokens += cacheRead
-	stats.CacheCreationTokens += cacheCreate
-	stats.OutputTokens += totalOutput
-	stats.ReasoningTokens += reasoning
-	stats.TotalTokens += totalInput + totalOutput
-	if decodeMs := decodeMillis(rec); decodeMs > 0 && totalOutput > 0 {
-		stats.DecodeTokens += totalOutput
-		stats.DecodeMs += decodeMs
-	}
+	ensureModelsByModel(dayData)
+	mergeInto(dayData.Models, aliasModelKey(rec), &delta)
+	mergeInto(dayData.ModelsByModel, modelFirstKey(rec), &delta)
 	a.versions[day]++
 }
 
