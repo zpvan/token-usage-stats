@@ -54,3 +54,21 @@ func TestResourcePageServed(t *testing.T) {
 		t.Fatal("page must not contain backticks (raw string safety)")
 	}
 }
+
+func TestPageHasGroupByToggle(t *testing.T) {
+	for _, marker := range []string{
+		`<select id="groupBySel" aria-label="模型分类方式">`,
+		`<option value="alias">别名优先</option>`,
+		`<option value="model">模型名优先</option>`,
+		`GROUP_STORAGE = 'token-usage-stats.group-by'`,
+		`function getGroupBy()`,
+		`function setGroupBy(v)`,
+		`'&group_by=' + encodeURIComponent(getGroupBy())`,
+		`var groupBySel = document.getElementById('groupBySel')`,
+		`groupBySel.addEventListener('change'`,
+	} {
+		if !strings.Contains(pageHTML, marker) {
+			t.Errorf("page missing group-by marker %q", marker)
+		}
+	}
+}

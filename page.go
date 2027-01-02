@@ -121,6 +121,10 @@ applyTheme();
   <button data-days="14">近 14 天</button>
   <button data-days="30" class="active">近 30 天</button>
   <span class="spacer"></span>
+  <select id="groupBySel" aria-label="模型分类方式">
+    <option value="alias">别名优先</option>
+    <option value="model">模型名优先</option>
+  </select>
   <select id="themeSel" aria-label="主题">
     <option value="cpa">跟随 CPA</option>
     <option value="auto">跟随系统</option>
@@ -168,6 +172,7 @@ applyTheme();
 <div id="tooltip" class="tooltip" hidden></div>
 <script>
 var KEY_STORAGE = 'token-usage-stats.management-key';
+var GROUP_STORAGE = 'token-usage-stats.group-by';
 var API_PATH = '/v0/management/usage-stats';
 var SVGNS = 'http://www.w3.org/2000/svg';
 var currentDays = 30;
@@ -193,6 +198,13 @@ function slotColors() {
 function getKey() { try { return localStorage.getItem(KEY_STORAGE) || ''; } catch (e) { return ''; } }
 function setKey(k) { try { localStorage.setItem(KEY_STORAGE, k); } catch (e) {} }
 function clearStoredKey() { try { localStorage.removeItem(KEY_STORAGE); } catch (e) {} }
+function getGroupBy() {
+  try {
+    var v = localStorage.getItem(GROUP_STORAGE);
+    return v === 'model' ? 'model' : 'alias';
+  } catch (e) { return 'alias'; }
+}
+function setGroupBy(v) { try { localStorage.setItem(GROUP_STORAGE, v); } catch (e) {} }
 
 function showMsg(text, isError) {
   var el = document.getElementById('msg');
@@ -586,7 +598,7 @@ function load() {
   hideMsg();
   var content = document.getElementById('content');
   content.style.opacity = '0.5';
-  fetch(API_PATH + '?from=' + fmtDate(from) + '&to=' + fmtDate(to), {
+  fetch(API_PATH + '?from=' + fmtDate(from) + '&to=' + fmtDate(to) + '&group_by=' + encodeURIComponent(getGroupBy()), {
     headers: { 'Authorization': 'Bearer ' + key }
   }).then(function (resp) {
     if (resp.status === 401 || resp.status === 403) {
@@ -679,6 +691,12 @@ function onThemeChanged() {
   applyTheme();
   if (lastData) { render(lastData); }
 }
+var groupBySel = document.getElementById('groupBySel');
+groupBySel.value = getGroupBy();
+groupBySel.addEventListener('change', function () {
+  setGroupBy(groupBySel.value);
+  load();
+});
 var themeSel = document.getElementById('themeSel');
 themeSel.value = getLocalTheme();
 themeSel.addEventListener('change', function () {
